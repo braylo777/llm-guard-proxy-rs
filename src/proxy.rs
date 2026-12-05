@@ -97,6 +97,23 @@ pub enum Fetcher {
 
 static HTTP: OnceLock<reqwest::Client> = OnceLock::new();
 
+/// Install the aws-lc-rs TLS provider once. Its first key-exchange group is the
+/// hybrid post-quantum X25519MLKEM768 (classical X25519 stays as fallback).
+pub fn install_pq_tls() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+}
+
+#[cfg(test)]
+mod pq_tls_tests {
+    #[test]
+    fn provider_prefers_hybrid_mlkem() {
+        super::install_pq_tls();
+        let p = rustls::crypto::CryptoProvider::get_default().expect("provider installed");
+        let first = p.kx_groups.first().expect("kx groups").name();
+        assert_eq!(first, rustls::NamedGroup::X25519MLKEM768);
+    }
+}
+
 impl Fetcher {
     pub fn recording(inner: Fetcher) -> (Fetcher, Arc<Mutex<Vec<Call>>>) {
         let calls = Arc::new(Mutex::new(Vec::new()));
@@ -112,7 +129,10 @@ impl Fetcher {
                 Ok(UpResp { status: 200, content_type: Some("application/json".into()), body: serde_json::to_vec(&out).unwrap() })
             }
             Fetcher::Http => {
-                let client = HTTP.get_or_init(|| reqwest::Client::builder().build().expect("http client"));
+                let client = HTTP.get_or_init(|| {
+                    install_pq_tls();
+                    reqwest::Client::builder().build().expect("http client")
+                });
                 let mut rb = client.post(url).body(body);
                 for (k, v) in headers {
                     rb = rb.header(k.as_str(), v.as_str());
